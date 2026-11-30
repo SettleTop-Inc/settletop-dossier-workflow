@@ -111,7 +111,8 @@ jobs:
         # would resolve against the CUSTOMER's checkout (not this repo) and fail. The doors must call the
         # shared actions by full path `SettleTop-Inc/settletop-dossier-workflow/.github/actions/*@<sha>`,
         # pinned to a 40-hex commit SHA, all the same SHA within a door.
-        # shortcut: changing an action's behavior needs a follow-up PR bumping this pinned SHA; the
+        # On an action change this pinned SHA is bumped automatically by repin-actions.yml (it rewrites
+        # both doors to the pushed commit on any .github/actions/** push, then retag moves v1). The
         # action-smoke `wiring`/`run-tool` jobs only exercise the in-repo copy, not the pinned ref.
         run: |
           set -euo pipefail
