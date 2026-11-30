@@ -177,7 +177,7 @@ jobs:
 
       - name: Run the dossier engine
         id: engine
-        uses: SettleTop-Inc/settletop-dossier-workflow/.github/actions/run-engine@0967f7fb084ba19f3c8a7db51b492c62171e388d
+        uses: SettleTop-Inc/settletop-dossier-workflow/.github/actions/run-engine@aa3ef9e26543148b9f01b0826c265adda4225d43
         with:
           engine_image: ${{ env.ENGINE_IMAGE }}
           engine_memory: ${{ env.ENGINE_MEMORY }}
@@ -233,7 +233,7 @@ jobs:
           git -C clone checkout -q FETCH_HEAD
 
       - name: Run the OSS scanner (trivy)
-        uses: SettleTop-Inc/settletop-dossier-workflow/.github/actions/run-tool@0967f7fb084ba19f3c8a7db51b492c62171e388d
+        uses: SettleTop-Inc/settletop-dossier-workflow/.github/actions/run-tool@aa3ef9e26543148b9f01b0826c265adda4225d43
         with:
           tool: trivy
           source_dir: clone
@@ -278,7 +278,7 @@ jobs:
           git -C clone checkout -q FETCH_HEAD
 
       - name: Run the OSS scanner (zizmor)
-        uses: SettleTop-Inc/settletop-dossier-workflow/.github/actions/run-tool@0967f7fb084ba19f3c8a7db51b492c62171e388d
+        uses: SettleTop-Inc/settletop-dossier-workflow/.github/actions/run-tool@aa3ef9e26543148b9f01b0826c265adda4225d43
         with:
           tool: zizmor
           source_dir: clone
@@ -323,7 +323,7 @@ jobs:
           git -C clone checkout -q FETCH_HEAD
 
       - name: Run the OSS scanner (qscan)
-        uses: SettleTop-Inc/settletop-dossier-workflow/.github/actions/run-tool@0967f7fb084ba19f3c8a7db51b492c62171e388d
+        uses: SettleTop-Inc/settletop-dossier-workflow/.github/actions/run-tool@aa3ef9e26543148b9f01b0826c265adda4225d43
         with:
           tool: qscan
           source_dir: clone
@@ -367,7 +367,7 @@ jobs:
           merge-multiple: true
 
       - name: Run the OSS scanner (trivy-sbom)
-        uses: SettleTop-Inc/settletop-dossier-workflow/.github/actions/run-tool@0967f7fb084ba19f3c8a7db51b492c62171e388d
+        uses: SettleTop-Inc/settletop-dossier-workflow/.github/actions/run-tool@aa3ef9e26543148b9f01b0826c265adda4225d43
         with:
           tool: trivy-sbom
           bom_path: report/bom.trivy.cdx.json
@@ -417,7 +417,7 @@ jobs:
       # max_post_bytes, parks it in Storage (mint -> upload -> share_ref pointer) instead of the inline
       # POST, with the truncated marker as the fallback. Net-new for this door (it had no over-cap path).
       - name: Build and post the dossier (inline | storage | marker)
-        uses: SettleTop-Inc/settletop-dossier-workflow/.github/actions/build-and-post@0967f7fb084ba19f3c8a7db51b492c62171e388d
+        uses: SettleTop-Inc/settletop-dossier-workflow/.github/actions/build-and-post@aa3ef9e26543148b9f01b0826c265adda4225d43
         with:
           door: opensource
           callback_url: ${{ env.CALLBACK_URL }}
