@@ -412,11 +412,20 @@ jobs:
           curl -sS --proto '=https' --tlsv1.2 --max-time 20 -X POST \
             -H 'Content-Type: application/json' --data-binary @progress.json "$PROGRESS_URL" > /dev/null || true
 
-      - name: Build and post the dossier
+      # Shared POST path, now the inline | storage | marker executor (#1109). Opensource has no size
+      # gate, so it passes mode=auto: build-and-post gzip-measures the assembled body and, if it tops
+      # max_post_bytes, parks it in Storage (mint -> upload -> share_ref pointer) instead of the inline
+      # POST, with the truncated marker as the fallback. Net-new for this door (it had no over-cap path).
+      - name: Build and post the dossier (inline | storage | marker)
         uses: SettleTop-Inc/settletop-dossier-workflow/.github/actions/build-and-post@0967f7fb084ba19f3c8a7db51b492c62171e388d
         with:
           door: opensource
           callback_url: ${{ env.CALLBACK_URL }}
+          share_url: https://registry.settletop.com/api/ingest/opensource-share-url
+          mode: auto
+          # shortcut: gzipped-body cap that trips the storage path, held comfortably under the ~4.5 MB
+          # serverless POST limit. G2 (#1142) sets the measured value alongside the bucket file_size_limit.
+          max_post_bytes: "4194304" # 4 MiB
           audience: ${{ env.INGEST_AUDIENCE }}
           engine_image: ${{ env.ENGINE_IMAGE }}
           report_artifact_id: ${{ needs.scan.outputs.report-artifact-id }}
