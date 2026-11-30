@@ -62,6 +62,22 @@ inputs:
     description: "Private only: value for the Idempotency-Key POST header. Header omitted when empty."
     required: false
     default: ""
+  mode:
+    description: >-
+      inline (default) | storage | marker | auto. The door decides: `storage` parks the over-cap
+      gzipped body in Supabase Storage and POSTs a share_ref pointer; `marker` posts only the
+      truncated stub (the share must not be uploaded); `auto` gzip-measures the body against
+      max_post_bytes and picks storage or inline (opensource, which has no pre-measured size gate).
+    required: false
+    default: inline
+  share_url:
+    description: "Mint route for the storage path (door-hardcoded, never a workflow_call input). Required for mode storage/auto."
+    required: false
+    default: ""
+  max_post_bytes:
+    description: "mode=auto only: the gzipped POST-body cap. Over it -> storage, under -> inline."
+    required: false
+    default: ""
 
 outputs:
   shared:
@@ -86,6 +102,7 @@ runs:
     # normalize error logs a warning and the core dossier is posted alone. findings.json is read
     # only to dedup and never leaves; the envelope carries advisories/imported/tools, no source.
     - name: Fetch the scanner output (best-effort)
+      if: ${{ inputs.mode != 'marker' }} # the marker needs only report/share.json
       continue-on-error: true
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
@@ -94,6 +111,7 @@ runs:
         merge-multiple: true
 
     - name: Normalize scanner output into the tool envelope (best-effort)
+      if: ${{ inputs.mode != 'marker' }} # the marker carries no envelope
       continue-on-error: true # a normalize failure must never block the core callback
       shell: bash
       env:
@@ -167,6 +185,7 @@ runs:
         cp "$nout/envelope.json" tool-envelope.json # present only on success; the body step keys off it
 
     - name: Assemble the settletop.dossier-scan/2 body
+      if: ${{ inputs.mode != 'marker' }} # mode=marker posts the stub from report/share.json, no body
       shell: bash
       env:
         DOOR: ${{ inputs.door }}
@@ -264,31 +283,159 @@ runs:
             f.write(dump(body))
         PY
 
-    - name: Mint the OIDC id-token and POST the report to the callback
+    - name: Mint the OIDC token and deliver the dossier (inline | storage | marker)
       id: post
       shell: bash
       env:
         AUDIENCE: ${{ inputs.audience }}
         CALLBACK_URL: ${{ inputs.callback_url }}
+        SHARE_URL: ${{ inputs.share_url }}
+        MODE: ${{ inputs.mode }}
+        MAX_POST_BYTES: ${{ inputs.max_post_bytes }}
         IDEMPOTENCY_KEY: ${{ inputs.idempotency_key }}
+        SUBJECT_JSON: ${{ inputs.subject_json }}
+        SCAN_RUN_ID: ${{ inputs.scan_run_id }}
       run: |
         set -euo pipefail
-        # 1. GitHub identity token for the fixed audience. Masked before it is used anywhere.
+
+        # One helper builds every small JSON body from the LOCAL share (report/share.json) + subject,
+        # so no share content is ever rebuilt by hand: `mint`, `pointer <key>`, `marker`. The storage
+        # OBJECT is the full gzipped body (payload.json.gz); only these pointers/markers are hand-built.
+        cat > "$RUNNER_TEMP/mkbody.py" <<'PY'
+        import json, os, sys
+        e = os.environ
+        what = sys.argv[1]
+        subject = json.loads(e["SUBJECT_JSON"])
+        srid = e.get("SCAN_RUN_ID") or ""
+        dump = lambda o: json.dumps(o, separators=(",", ":"), ensure_ascii=False)
+        def share_block():
+            env = json.load(open("report/share.json", encoding="utf-8"))
+            return env, (env.get("share") or {})
+        if what == "mint":
+            b = {"subject": subject}
+            if srid:
+                b["scan_run_id"] = srid
+            print(dump(b))
+        elif what == "pointer":
+            _, share = share_block()
+            b = {"schema": "settletop.dossier-scan/2", "subject": subject,
+                 "share_ref": {"key": sys.argv[2]}, "report_sha256": share.get("report_sha256")}
+            if srid:
+                b["scan_run_id"] = srid
+            print(dump(b))
+        elif what == "marker":
+            env, share = share_block()
+            def cc(name):
+                sec = share.get(name)
+                return len(sec["items"]) if isinstance(sec, dict) and sec.get("state") == "checked" else None
+            counts = {k: v for k, v in {"findings": cc("rule_findings"), "secrets": cc("secrets")}.items() if v is not None}
+            marker = {"outcome": "truncated", "report_sha256": share.get("report_sha256"),
+                      "bytes": os.path.getsize("report/share.json"), "counts": counts}
+            rm = (env.get("run_meta") or {}).get("run_metrics")
+            if isinstance(rm, dict):
+                marker["run_metrics"] = rm  # feeds started_at_ms so the registry orders it as newest
+            b = {"schema": "settletop.dossier-scan/2", "subject": subject, "marker": marker}
+            if srid:
+                b["scan_run_id"] = srid
+            print(dump(b))
+        else:
+            sys.exit("unknown body kind: " + what)
+        PY
+
+        # One GitHub identity token for the fixed audience, reused by every SettleTop call below (it is
+        # NEVER sent to Storage). Masked before use; the bearer rides in a curl config file, not argv.
         oidc=$(curl -fsS --get --data-urlencode "audience=$AUDIENCE" \
           -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" |
           python3 -I -c 'import json,sys; print(json.load(sys.stdin)["value"])')
         echo "::add-mask::$oidc"
-        # 2. POST. The bearer goes through curl's stdin config, not argv. Not --fail, so the body can
-        # show. Gzip: a big repo's dossier exceeds the serverless request-body cap (~4.5MB)
-        # uncompressed; the route reads Content-Encoding and inflates before parsing. TLS still
-        # encrypts the wire. Idempotency-Key is sent only when the door supplied one (private).
+        umask 077
+        authcfg="$RUNNER_TEMP/auth.cfg"
+        printf 'header = "Authorization: Bearer %s"\n' "$oidc" > "$authcfg"
+
+        # The truncated marker: a few hundred bytes, NO share content. Posted as the whole job on
+        # mode=marker, or as the last-ditch fallback when the storage path fails. No --retry: the
+        # server-side insert is ON CONFLICT DO NOTHING, so a retry only risks a duplicate.
+        post_marker() {
+          python3 -I "$RUNNER_TEMP/mkbody.py" marker > marker.json
+          local hdr status
+          hdr=(-H 'Content-Type: application/json')
+          [ -n "$IDEMPOTENCY_KEY" ] && hdr+=(-H "Idempotency-Key: $IDEMPOTENCY_KEY")
+          status=$(curl -K "$authcfg" -sS --proto '=https' --tlsv1.2 --max-time 60 -X POST \
+            "${hdr[@]}" --data-binary @marker.json -o response.json -w '%{http_code}' "$CALLBACK_URL") || return 1
+          [[ "$status" =~ ^2[0-9][0-9]$ ]] || { echo "::error::marker ingest returned HTTP $status: $(head -c 500 response.json | tr -d '\r\n')"; return 1; }
+          echo "Posted an over-cap scan marker (outcome: truncated, HTTP $status)." >> "$GITHUB_STEP_SUMMARY"
+        }
+
+        # Storage path (over cap): mint a signed upload URL, PUT the gzipped body straight to Storage,
+        # then POST only a small pointer. Returns non-zero on ANY failure so the caller markers instead.
+        post_storage() {
+          local status upload_url key hdr
+          status=$(python3 -I "$RUNNER_TEMP/mkbody.py" mint | curl -K "$authcfg" -sS --proto '=https' \
+            --tlsv1.2 --max-time 60 -X POST -H 'Content-Type: application/json' \
+            --data-binary @- -o mint.json -w '%{http_code}' "$SHARE_URL") || return 1
+          [[ "$status" =~ ^2[0-9][0-9]$ ]] || { echo "::warning::mint-url returned HTTP $status"; return 1; }
+          upload_url=$(python3 -I -c 'import json;print(json.load(open("mint.json"))["upload_url"])') || return 1
+          key=$(python3 -I -c 'import json;print(json.load(open("mint.json"))["key"])') || return 1
+          # Upload. Content-Type MUST equal the bucket allowed_mime_types or Storage 400s. The GitHub
+          # bearer is NOT sent here (the signed URL carries its own token). No --retry; --max-time well
+          # above the ingest function limit so a slow upload is never cut and re-sent.
+          # shortcut: PUT to the signed URL with x-upsert (supabase-js 2.112.3 createSignedUploadUrl, token
+          # in the URL); the G1 spike (#1141) confirms token placement / whether x-upsert is needed. Adjust if G1 differs.
+          status=$(curl -sS --proto '=https' --tlsv1.2 --max-time 600 -X PUT \
+            -H 'Content-Type: application/gzip' -H 'x-upsert: true' \
+            --data-binary @payload.json.gz -o upload.json -w '%{http_code}' "$upload_url") || return 1
+          [[ "$status" =~ ^2[0-9][0-9]$ ]] || { echo "::warning::storage upload returned HTTP $status"; return 1; }
+          # Pointer: the identity body with report replaced by share_ref:{key} + the share's own
+          # report_sha256. No --retry (a slow big ingest must never be auto-retried into a second ingest).
+          hdr=(-H 'Content-Type: application/json')
+          [ -n "$IDEMPOTENCY_KEY" ] && hdr+=(-H "Idempotency-Key: $IDEMPOTENCY_KEY")
+          status=$(python3 -I "$RUNNER_TEMP/mkbody.py" pointer "$key" | curl -K "$authcfg" -sS \
+            --proto '=https' --tlsv1.2 --max-time 600 -X POST "${hdr[@]}" \
+            --data-binary @- -o response.json -w '%{http_code}' "$CALLBACK_URL") || return 1
+          [[ "$status" =~ ^2[0-9][0-9]$ ]] || { echo "::warning::pointer ingest returned HTTP $status: $(head -c 500 response.json | tr -d '\r\n')"; return 1; }
+          return 0
+        }
+
+        # mode=marker: the door decided the share must not be uploaded (e.g. the over-cap engine
+        # validate rejected it). Post the marker and stop; the full body was never assembled.
+        if [ "$MODE" = marker ]; then
+          post_marker || exit 1
+          echo "shared=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        # The body the door assembled (report + envelope + subject + timing). Gzipped once: inline
+        # sends it, storage uploads it, auto measures it against the POST cap.
         gzip -c payload.json > payload.json.gz
+
+        mode="$MODE"
+        if [ "$mode" = auto ]; then
+          # Opensource has no pre-measured size gate, so decide here: over the gzipped POST cap -> storage.
+          size=$(wc -c < payload.json.gz)
+          if [ -n "$MAX_POST_BYTES" ] && [ "$size" -gt "$MAX_POST_BYTES" ]; then mode=storage; else mode=inline; fi
+          echo "auto: gzipped body ${size} bytes vs cap ${MAX_POST_BYTES:-unset} -> ${mode}"
+        fi
+
+        if [ "$mode" = storage ]; then
+          [ -n "$SHARE_URL" ] || { echo "::error::mode=storage but share_url is empty"; exit 1; }
+          if post_storage; then
+            echo "shared=true" >> "$GITHUB_OUTPUT"
+            echo "Shared the dossier via storage (over the POST cap)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "::warning::over-cap storage path failed; posting the truncated marker instead"
+          post_marker || exit 1
+          echo "shared=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        # inline (default, under cap): today's POST, unchanged. Not --fail, so the body can show. The
+        # route reads Content-Encoding and inflates before parsing; TLS still encrypts the wire.
+        # Idempotent (Idempotency-Key private / scan_run_id opensource), so --retry stays.
         hdr=(-H 'Content-Type: application/json' -H 'Content-Encoding: gzip')
         [ -n "$IDEMPOTENCY_KEY" ] && hdr+=(-H "Idempotency-Key: $IDEMPOTENCY_KEY")
-        status=$(printf 'header = "Authorization: Bearer %s"\n' "$oidc" | curl -K - -sS --proto '=https' \
-          --tlsv1.2 --max-time 120 --retry 2 -X POST \
-          "${hdr[@]}" \
-          --data-binary @payload.json.gz -o response.json -w '%{http_code}' "$CALLBACK_URL")
+        status=$(curl -K "$authcfg" -sS --proto '=https' --tlsv1.2 --max-time 120 --retry 2 -X POST \
+          "${hdr[@]}" --data-binary @payload.json.gz -o response.json -w '%{http_code}' "$CALLBACK_URL")
         if [[ ! "$status" =~ ^2[0-9][0-9]$ ]]; then
           echo "::error::ingest callback returned HTTP $status: $(head -c 500 response.json | tr -d '\r\n')"
           exit 1
