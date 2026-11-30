@@ -1,0 +1,72 @@
+# Auto re-pin the shared composite actions in both doors (kills the manual bump, #1109 follow-up).
+#
+# Each door is a REUSABLE workflow, so it cannot call its own actions by `./.github/actions/*` (that
+# resolves against the CALLER's checkout; reverted in 7fe285a). It must use the full path pinned to a
+# 40-hex commit SHA, and action-smoke enforces exactly one SHA per door. So changing a shared action
+# (run-engine, run-tool, build-and-post) used to need a hand-written follow-up PR bumping that SHA:
+# you cannot pin to the merge commit inside the same PR, because its id does not exist until after merge.
+#
+# This closes that gap. On any push to main that touches .github/actions/**, it rewrites every
+# shared-action pin in both doors to the pushed commit and commits the change. That door-file commit then
+# fires retag.yml, which moves `v1`, so consumers get the new action with no manual step.
+#
+# It commits ONLY the door files, never .github/actions/**, so it never re-triggers itself. Like retag,
+# it needs a token with workflows:write AND contents:write (WORKFLOW_REPO_BUMP_TOKEN): the built-in
+# GITHUB_TOKEN cannot push a change to a .github/workflows file.
+name: Re-pin shared actions
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/actions/**"
+  workflow_dispatch: {} # manual catch-up: pin both doors to the current main HEAD
+
+permissions:
+  contents: write
+
+concurrency:
+  group: repin-actions
+  cancel-in-progress: false
+
+jobs:
+  repin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Fail loudly on a missing token: without it the pins silently never move and the action change
+      # never reaches the doors (same failure mode retag guards against).
+      - name: Require a workflow-scoped token
+        env:
+          TOKEN: ${{ secrets.WORKFLOW_REPO_BUMP_TOKEN }}
+        run: |
+          [ -n "$TOKEN" ] || {
+            echo "::error::WORKFLOW_REPO_BUMP_TOKEN is unset, so the door pins cannot be bumped. Add the App token or PAT the engine repo already uses, with contents:write AND workflows:write on this repo."
+            exit 1
+          }
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          token: ${{ secrets.WORKFLOW_REPO_BUMP_TOKEN }}
+          persist-credentials: true # keep that token as the credential for the push below
+
+      - name: Re-pin both doors to this commit and push
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # Rewrite every shared-action pin (run-engine | run-tool | build-and-post) in both doors to
+          # this commit, so the single SHA action-smoke enforces now points at the just-changed actions.
+          for f in .github/workflows/private-door.yml .github/workflows/opensource-door.yml; do
+            sed -i -E "s#(settletop-dossier-workflow/\.github/actions/(run-engine|run-tool|build-and-post)@)[0-9a-f]{40}#\1$SHA#g" "$f"
+          done
+          if git diff --quiet; then
+            echo "Door pins already at $SHA; nothing to bump."
+            exit 0
+          fi
+          git config user.name "settletop-bot"
+          git config user.email "bot@settletop.com"
+          git add .github/workflows/private-door.yml .github/workflows/opensource-door.yml
+          git commit -m "chore(doors): auto re-pin shared actions to $SHA"
+          git push origin HEAD:main
+          echo "Re-pinned both doors to \`$SHA\`; retag moves v1 next." >> "$GITHUB_STEP_SUMMARY"
