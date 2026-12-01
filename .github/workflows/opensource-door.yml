@@ -48,7 +48,7 @@ on:
 
 # Hardcoded, NOT caller inputs (see the SECURITY note above). Shared by `scan` and `upload`.
 env:
-  ENGINE_IMAGE: ghcr.io/settletop-inc/dossier-engine@sha256:14cf8ffc006c6ecf6f49c8c0c3eee50fd3362eef70f649572b20ab9f58833998
+  ENGINE_IMAGE: ghcr.io/settletop-inc/dossier-engine@sha256:43d1204c9f5b2e01612777c32419bea433ab3f93596777ee915e9344f1e00018
   ENGINE_COMMIT: "" # engine source commit for run_meta; empty records "Unknown"
   ENGINE_MEMORY: 4g
   INGEST_AUDIENCE: https://ingest.settletop.com
