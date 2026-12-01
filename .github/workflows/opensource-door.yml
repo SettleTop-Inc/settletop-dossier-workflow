@@ -423,9 +423,10 @@ jobs:
           callback_url: ${{ env.CALLBACK_URL }}
           share_url: https://registry.settletop.com/api/ingest/opensource-share-url
           mode: auto
-          # shortcut: gzipped-body cap that trips the storage path, held comfortably under the ~4.5 MB
-          # serverless POST limit. G2 (#1142) sets the measured value alongside the bucket file_size_limit.
-          max_post_bytes: "4194304" # 4 MiB
+          # TEMPORARY (#1109 live over-cap test): lowered from 4 MiB so the biggest real scan (openclaw,
+          # ~2 MB gzipped) trips the storage path once end to end. REVERT to "4194304" right after the test.
+          # G2 (#1142) sets the measured value alongside the bucket file_size_limit.
+          max_post_bytes: "1048576" # 1 MiB (temporary test cap; normal is 4 MiB)
           audience: ${{ env.INGEST_AUDIENCE }}
           engine_image: ${{ env.ENGINE_IMAGE }}
           report_artifact_id: ${{ needs.scan.outputs.report-artifact-id }}
