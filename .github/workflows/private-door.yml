@@ -87,7 +87,7 @@ permissions: {}
 # it, so the image we attest is exactly the image we run and normalize. NONE of these is a
 # workflow_call input -- a customer caller could otherwise forge the engine image or pin a tool.
 env:
-  ENGINE_IMAGE: ghcr.io/settletop-inc/dossier-engine@sha256:43d1204c9f5b2e01612777c32419bea433ab3f93596777ee915e9344f1e00018
+  ENGINE_IMAGE: ghcr.io/settletop-inc/dossier-engine@sha256:36ab21e14f445294b2fe8a8746746bd7a13a4747fc455e82807a79e59aeb8347
   ENGINE_COMMIT: "" # engine source commit for run_meta; empty records "Unknown"
   ENGINE_MEMORY: 4g
   INGEST_AUDIENCE: https://ingest.settletop.com
